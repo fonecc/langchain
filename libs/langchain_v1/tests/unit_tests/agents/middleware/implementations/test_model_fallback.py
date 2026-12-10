@@ -21,6 +21,7 @@ from langchain.agents.middleware.model_fallback import (
     ModelFallbackMiddleware,
     _sanitize_request_for_fallback,
     _supports_anthropic_cache_control,
+    should_fallback_on,
 )
 from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
 from tests.unit_tests.agents.model import FakeToolCallingModel
@@ -28,6 +29,8 @@ from tests.unit_tests.agents.model import FakeToolCallingModel
 if TYPE_CHECKING:
     from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
     from langgraph.runtime import Runtime
+
+    from langchain.agents.middleware.model_fallback import FallbackOn
 
 
 def _fake_runtime() -> Runtime:
@@ -286,12 +289,16 @@ async def test_model_fallback_async_reraises_graph_bubble_up(interrupt_stage: st
 
 
 @pytest.mark.parametrize("is_async", [False, True])
-@pytest.mark.parametrize("use_predicate", [False, True])
+@pytest.mark.parametrize(
+    "fallback_on",
+    [TimeoutError, (TimeoutError,), lambda exc: isinstance(exc, TimeoutError)],
+    ids=["exception_class", "tuple", "predicate"],
+)
 @pytest.mark.parametrize(
     "errors", [(TimeoutError(),), (ValueError("primary"),), (TimeoutError(), ValueError("backup"))]
 )
 async def test_fallback_on_filters_each_attempt(
-    *, is_async: bool, use_predicate: bool, errors: tuple[Exception, ...]
+    *, is_async: bool, fallback_on: FallbackOn, errors: tuple[Exception, ...]
 ) -> None:
     """Matching failures advance and non-matching failures propagate unchanged."""
     request = _make_request()
@@ -299,12 +306,7 @@ async def test_fallback_on_filters_each_attempt(
     final_backup = GenericFakeChatModel(messages=iter([]))
     attempts: list[BaseChatModel] = []
 
-    def should_fallback(exc: Exception) -> bool:
-        return isinstance(exc, TimeoutError)
-
-    middleware = ModelFallbackMiddleware(
-        backup, final_backup, fallback_on=should_fallback if use_predicate else (TimeoutError,)
-    )
+    middleware = ModelFallbackMiddleware(backup, final_backup, fallback_on=fallback_on)
 
     def handler(req: ModelRequest) -> ModelResponse:
         attempts.append(req.model)
@@ -330,6 +332,14 @@ async def test_fallback_on_filters_each_attempt(
         assert isinstance(response, ModelResponse)
         assert response.result[0].content == "backup response"
         assert attempts == [request.model, backup]
+
+
+@pytest.mark.parametrize("fallback_on", [UnicodeDecodeError, bool])
+def test_fallback_on_distinguishes_exception_classes_from_predicates(
+    fallback_on: FallbackOn,
+) -> None:
+    error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    assert should_fallback_on(error, fallback_on) is True
 
 
 def test_fallback_sanitizes_cache_markers_sync() -> None:

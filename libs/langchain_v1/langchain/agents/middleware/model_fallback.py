@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from langchain_core.tools import BaseTool
 from langgraph.errors import GraphBubbleUp
@@ -339,14 +339,16 @@ def _supports_prompt_cache_key(model: BaseChatModel | None) -> bool:
     }
 
 
-FallbackOn = tuple[type[Exception], ...] | Callable[[Exception], bool]
+FallbackOn = type[Exception] | tuple[type[Exception], ...] | Callable[[Exception], bool]
 
 
 def should_fallback_on(exc: Exception, fallback_on: FallbackOn) -> bool:
     """Return whether the exception should trigger a fallback."""
-    if callable(fallback_on):
-        return fallback_on(exc)
-    return isinstance(exc, fallback_on)
+    if isinstance(fallback_on, tuple) or (
+        isinstance(fallback_on, type) and issubclass(fallback_on, Exception)
+    ):
+        return isinstance(exc, fallback_on)
+    return cast("Callable[[Exception], bool]", fallback_on)(exc)
 
 
 class ModelFallbackMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT, ResponseT]):
@@ -386,7 +388,7 @@ class ModelFallbackMiddleware(AgentMiddleware[AgentState[ResponseT], ContextT, R
         Args:
             first_model: First fallback model (string name or instance).
             *additional_models: Additional fallbacks in order.
-            fallback_on: Exception types that trigger fallback, or a synchronous
+            fallback_on: An exception class, a tuple of exception classes, or a synchronous
                 predicate that receives the exception and returns `True` to try the
                 next model. Applies to both sync and async calls. Non-matching errors
                 propagate unchanged from any model. LangGraph control-flow exceptions
